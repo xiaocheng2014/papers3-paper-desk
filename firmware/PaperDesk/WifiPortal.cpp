@@ -9,6 +9,7 @@
 #include "AppConfig.h"
 #include "AppState.h"
 #include "ManagementPage.h"
+#include "StockService.h"
 #include "WeatherService.h"
 
 namespace paperdesk {
@@ -142,7 +143,10 @@ void WifiPortal::configureRoutes() {
   server_.on("/api/weather/location", HTTP_POST, [this] { handleWeatherLocation(); });
   server_.on("/api/weather/auto-location", HTTP_POST,
              [this] { handleWeatherAutoLocation(); });
+  server_.on("/api/stocks", HTTP_GET, [this] { handleStocks(); });
+  server_.on("/api/stocks", HTTP_POST, [this] { handleSaveStocks(); });
   server_.on("/api/device/lock", HTTP_POST, [this] { handleDeviceLock(); });
+  server_.on("/api/device/unlock-pin", HTTP_POST, [this] { handleUnlockPin(); });
   server_.on("/api/device/restart", HTTP_POST, [this] { handleDeviceRestart(); });
   server_.on("/api/device/power-off", HTTP_POST, [this] { handleDevicePowerOff(); });
   server_.on("/api/todos", HTTP_GET, [this] { handleTodos(); });
@@ -588,6 +592,10 @@ void WifiPortal::handleApp() {
   body += appState_->settings().webManagementEnabled ? F("true") : F("false");
   body += F(",\"autoLockMinutes\":");
   body += appState_->settings().autoLockMinutes;
+  body += F(",\"unlockPinEnabled\":");
+  body += appState_->unlockPinEnabled() ? F("true") : F("false");
+  body += F(",\"unlockPinConfigured\":");
+  body += appState_->unlockPinConfigured() ? F("true") : F("false");
   body += F("}");
   body += F(",\"weather\":{");
   if (weatherService_) {
@@ -686,10 +694,79 @@ void WifiPortal::handleWeatherAutoLocation() {
   server_.send(200, "application/json; charset=utf-8", body);
 }
 
+void WifiPortal::handleStocks() {
+  if (!requireAuthorized()) return;
+  if (!stockService_) {
+    server_.send(503, "text/plain; charset=utf-8", "股票服务不可用");
+    return;
+  }
+  const String body = String(F("{\"top\":\"")) + stockService_->quote(0).code +
+                      F("\",\"bottom\":\"") + stockService_->quote(1).code + F("\"}");
+  server_.send(200, "application/json; charset=utf-8", body);
+}
+
+void WifiPortal::handleSaveStocks() {
+  if (!requireAuthorized()) return;
+  if (!stockService_) {
+    server_.send(503, "text/plain; charset=utf-8", "股票服务不可用");
+    return;
+  }
+  if (!server_.hasArg("top") || !server_.hasArg("bottom")) {
+    server_.send(400, "text/plain; charset=utf-8", "请提交左侧和右侧股票代码");
+    return;
+  }
+  switch (stockService_->saveSelection(server_.arg("top"), server_.arg("bottom"))) {
+    case StockService::SaveResult::kOk:
+      handleStocks();
+      break;
+    case StockService::SaveResult::kInvalidCode:
+      server_.send(400, "text/plain; charset=utf-8", "请输入沪深 A 股代码，如 600519 或 sz000001");
+      break;
+    case StockService::SaveResult::kDuplicate:
+      server_.send(400, "text/plain; charset=utf-8", "左侧和右侧请填写不同股票");
+      break;
+    case StockService::SaveResult::kStorageError:
+      server_.send(500, "text/plain; charset=utf-8", "自选股保存失败，请重试");
+      break;
+  }
+}
+
 void WifiPortal::handleDeviceLock() {
   if (!requireAuthorized()) return;
   lockRequested_ = true;
   server_.send(200, "application/json", "{\"ok\":true}");
+}
+
+void WifiPortal::handleUnlockPin() {
+  if (!requireAuthorized()) return;
+  if (!appState_) {
+    server_.send(503, "text/plain; charset=utf-8", "设备设置暂不可用。");
+    return;
+  }
+  const String enabled = server_.arg("enabled");
+  if (enabled != "0" && enabled != "1") {
+    server_.send(400, "text/plain; charset=utf-8", "请选择是否要求解锁密码。");
+    return;
+  }
+  switch (appState_->updateUnlockPin(enabled == "1", server_.arg("pin"))) {
+    case AppState::UnlockPinResult::kOk: {
+      String body = F("{\"unlockPinEnabled\":");
+      body += appState_->unlockPinEnabled() ? F("true") : F("false");
+      body += F(",\"unlockPinConfigured\":");
+      body += appState_->unlockPinConfigured() ? F("true}") : F("false}");
+      server_.send(200, "application/json", body);
+      break;
+    }
+    case AppState::UnlockPinResult::kInvalidPin:
+      server_.send(400, "text/plain; charset=utf-8", "解锁密码必须是 4 位数字。");
+      break;
+    case AppState::UnlockPinResult::kPinRequired:
+      server_.send(400, "text/plain; charset=utf-8", "首次开启时，请先设置 4 位解锁密码。");
+      break;
+    case AppState::UnlockPinResult::kStorageError:
+      server_.send(500, "text/plain; charset=utf-8", "解锁设置保存失败，请重试。");
+      break;
+  }
 }
 
 void WifiPortal::handleDeviceRestart() {

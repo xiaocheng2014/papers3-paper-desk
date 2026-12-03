@@ -10,6 +10,7 @@ namespace paperdesk {
 class AppState {
  public:
   enum class Mode : uint8_t { kClock = 0, kBadge = 1, kTodo = 2 };
+  enum class UnlockPinResult : uint8_t { kOk, kInvalidPin, kPinRequired, kStorageError };
 
   static constexpr uint16_t kPhotoWidth = 240;
   static constexpr uint16_t kPhotoHeight = 240;
@@ -46,6 +47,11 @@ class AppState {
   uint32_t todoRevision() const { return todoRevision_; }
   bool hasPhoto() const { return photoReady_; }
   const DeviceSettings& settings() const { return data_.settings; }
+  bool unlockPinEnabled() const { return unlockPin_.enabled != 0; }
+  bool unlockPinConfigured() const { return unlockPin_.configured != 0; }
+  uint32_t unlockPinRevision() const { return unlockPinRevision_; }
+  UnlockPinResult updateUnlockPin(bool enabled, const String& pin);
+  bool verifyUnlockPin(const char* pin) const;
 
   bool setMode(const String& value);
   bool updateBadge(const String& name, const String& role, const String& contact,
@@ -82,6 +88,13 @@ class AppState {
     DeviceSettings settings;
   };
 
+  struct UnlockPinSettings {
+    uint32_t salt;
+    uint8_t digest[32];
+    uint8_t configured;
+    uint8_t enabled;
+  };
+
   struct TodoFileHeader {
     uint32_t magic;
     uint16_t version;
@@ -93,6 +106,7 @@ class AppState {
   void setDefaults();
   bool load();
   bool save();
+  void loadUnlockPin();
   bool loadTodos();
   bool saveTodos();
   bool loadTemplates();
@@ -116,6 +130,8 @@ class AppState {
 
   Preferences preferences_;
   PersistedData data_{};
+  UnlockPinSettings unlockPin_{};
+  uint32_t unlockPinRevision_ = 0;
   std::vector<Todo> todos_;
   uint32_t nextTodoId_ = 1;
   uint32_t todoRevision_ = 1;

@@ -32,11 +32,14 @@ void WeatherService::update(bool connected) {
   if (!connected) return;
   const uint32_t nowMs = millis();
   if (snapshot_.city.isEmpty()) {
-    if (lastAttemptMs_ != 0 && nowMs - lastAttemptMs_ < kLocationRetryMs) return;
+    if (!refreshRequested_ && lastAttemptMs_ != 0 &&
+        nowMs - lastAttemptMs_ < kLocationRetryMs) return;
+    refreshRequested_ = false;
     lastAttemptMs_ = nowMs;
     if (!autoLocateFromIp()) return;
   }
-  const uint32_t interval = snapshot_.valid ? kWeatherRefreshMs : kWeatherRetryMs;
+  const uint32_t interval = snapshot_.valid && snapshot_.error.isEmpty()
+                                ? kWeatherRefreshMs : kWeatherRetryMs;
   if (!refreshRequested_ && lastAttemptMs_ != 0 && nowMs - lastAttemptMs_ < interval) return;
 
   refreshRequested_ = false;
@@ -60,6 +63,7 @@ bool WeatherService::setCity(const String& cityValue) {
   snapshot_.city = city;
   snapshot_.resolvedCity = "";
   snapshot_.valid = false;
+  snapshot_.updatedAt = 0;
   snapshot_.error = "";
   hasLocation_ = false;
   locationSource_ = city.isEmpty() ? "" : "manual";
@@ -89,6 +93,7 @@ bool WeatherService::setCoordinates(float latitude, float longitude, const Strin
   snapshot_.city = label;
   snapshot_.resolvedCity = label;
   snapshot_.valid = false;
+  snapshot_.updatedAt = 0;
   snapshot_.error = "";
   saveLocation();
   refreshRequested_ = true;
@@ -120,7 +125,12 @@ bool WeatherService::autoLocateFromIp() {
 }
 
 void WeatherService::requestRefresh() {
-  refreshRequested_ = !snapshot_.city.isEmpty();
+  refreshRequested_ = true;
+}
+
+void WeatherService::reportConnectionTimeout() {
+  snapshot_.error = F("Wi-Fi 连接超时");
+  changed_ = true;
 }
 
 bool WeatherService::consumeChanged() {
@@ -264,6 +274,7 @@ bool WeatherService::fetchForecast() {
 bool WeatherService::httpGet(const String& url, String& response) {
   WiFiClientSecure client;
   client.setInsecure();
+  client.setHandshakeTimeout(8);
   HTTPClient http;
   http.setConnectTimeout(8000);
   http.setTimeout(10000);
@@ -277,13 +288,21 @@ bool WeatherService::httpGet(const String& url, String& response) {
   http.addHeader(F("Accept-Language"), F("zh-CN,zh;q=0.9,en;q=0.6"));
   const int status = http.GET();
   if (status != HTTP_CODE_OK) {
-    snapshot_.error = String(F("天气服务 HTTP ")) + status;
+    if (status < 0) {
+      snapshot_.error = status == HTTPC_ERROR_READ_TIMEOUT
+                            ? F("天气请求超时") : F("天气连接失败");
+      Serial.printf("[weather] request error %d: %s\n", status, HTTPClient::errorToString(status).c_str());
+    } else {
+      snapshot_.error = String(F("天气服务 HTTP ")) + status;
+    }
     http.end();
     return false;
   }
   response = http.getString();
   http.end();
-  return !response.isEmpty();
+  if (!response.isEmpty()) return true;
+  snapshot_.error = F("天气服务响应为空");
+  return false;
 }
 
 void WeatherService::saveLocation() {

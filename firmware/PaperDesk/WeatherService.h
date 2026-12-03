@@ -45,6 +45,7 @@ class WeatherService {
                       const String& source = "phone");
   bool autoLocateFromIp();
   void requestRefresh();
+  void reportConnectionTimeout();
   bool consumeChanged();
 
   const WeatherSnapshot& snapshot() const { return snapshot_; }

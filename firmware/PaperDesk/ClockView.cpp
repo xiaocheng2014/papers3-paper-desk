@@ -109,7 +109,20 @@ void ClockView::showClock(time_t now, const String& ssid, const String& ip, bool
   M5.Display.drawString("PaperDesk", 18, 9);
   M5.Display.setTextDatum(textdatum_t::top_center);
   M5.Display.setFont(&fonts::efontCN_16);
-  M5.Display.drawString(city, screenWidth / 2, 6);
+  String weatherStatus = city;
+  if (weather.valid) {
+    weatherStatus += weather.error.isEmpty() ? " · 天气更新 " : " · 上次天气 ";
+    struct tm updateTime {};
+    char updateLabel[20] = "时间未校准";
+    if (weather.updatedAt >= kEarliestValidTime &&
+        localtime_r(&weather.updatedAt, &updateTime)) {
+      strftime(updateLabel, sizeof(updateLabel), "%m-%d %H:%M", &updateTime);
+    }
+    weatherStatus += updateLabel;
+  } else {
+    weatherStatus += " · 尚未更新";
+  }
+  M5.Display.drawString(weatherStatus, screenWidth / 2, 6);
   M5.Display.setFont(&fonts::Font2);
   M5.Display.setTextDatum(textdatum_t::top_right);
   const int rssi = WiFi.RSSI();
@@ -150,8 +163,16 @@ void ClockView::showClock(time_t now, const String& ssid, const String& ip, bool
     M5.Display.drawString(range, 123, 263);
   } else {
     M5.Display.setFont(&fonts::efontCN_16);
-    const String message = weather.city.isEmpty() ? "请在网页设置城市" : "正在获取天气";
-    M5.Display.drawString(message, 123, 170);
+    if (!weather.error.isEmpty()) {
+      M5.Display.drawString("天气暂不可用", 123, 145);
+      if (M5.Display.textWidth(weather.error) <= columns[1] - columns[0] - 12) {
+        M5.Display.drawString(weather.error, 123, 178);
+      } else {
+        M5.Display.drawString("详见 Web 后台", 123, 178);
+      }
+    } else {
+      M5.Display.drawString(weather.city.isEmpty() ? "正在定位城市" : "正在获取天气", 123, 170);
+    }
   }
 
   // Sunrise, sunset and a compact lunar phase label.
@@ -534,6 +555,12 @@ void ClockView::showPortraitMenu(AppState::Mode selected) {
   M5.Display.drawString("设备设置", 270, 735);
   M5.Display.setFont(&fonts::efontCN_16);
   M5.Display.drawString("省电 · Web · 锁屏与电源", 270, 791);
+
+  M5.Display.drawRoundRect(55, 850, 430, 85, 18, TFT_BLACK);
+  M5.Display.setFont(&fonts::efontCN_24_b);
+  M5.Display.drawString("自选股票", 270, 870);
+  M5.Display.setFont(&fonts::efontCN_16);
+  M5.Display.drawString("分时走势", 270, 903);
   endFrame();
 }
 
@@ -662,6 +689,74 @@ void ClockView::showLockScreen(const char* line1, const char* line2, const char*
   M5.Display.setFont(&fonts::efontCN_24);
   M5.Display.drawString("向右滑动解锁", 315, trackY + 52);
   endFrame();
+}
+
+namespace {
+
+constexpr int kPinKeyX = 54;
+constexpr int kPinKeyY = 395;
+constexpr int kPinKeyWidth = 132;
+constexpr int kPinKeyHeight = 100;
+constexpr int kPinKeyStepX = 150;
+constexpr int kPinKeyStepY = 116;
+constexpr char kPinKeys[] = "123456789C0B";
+
+void drawUnlockKeypadStatus(size_t entered, const char* message) {
+  auto& screen = M5.Display;
+  for (size_t i = 0; i < kUnlockPinLength; ++i) {
+    const int x = 168 + i * 68;
+    if (i < entered) screen.fillCircle(x, 255, 12, TFT_BLACK);
+    else screen.drawCircle(x, 255, 12, TFT_BLACK);
+  }
+  screen.setTextSize(1);
+  screen.setTextColor(TFT_BLACK, TFT_WHITE);
+  screen.setTextDatum(textdatum_t::middle_center);
+  screen.setFont(&fonts::efontCN_24);
+  screen.drawString(message, 270, 332);
+}
+
+}  // namespace
+
+char ClockView::unlockKeyAt(int x, int y) {
+  x -= kPinKeyX;
+  y -= kPinKeyY;
+  if (x < 0 || y < 0 || x / kPinKeyStepX >= 3 || y / kPinKeyStepY >= 4 ||
+      x % kPinKeyStepX >= kPinKeyWidth || y % kPinKeyStepY >= kPinKeyHeight) return '\0';
+  return kPinKeys[y / kPinKeyStepY * 3 + x / kPinKeyStepX];
+}
+
+void ClockView::showUnlockKeypad(size_t entered, const char* message) {
+  beginFrame(true);
+  auto& screen = M5.Display;
+  screen.setTextDatum(textdatum_t::middle_center);
+  screen.setFont(&fonts::efontCN_24_b);
+  screen.setTextSize(2);
+  screen.drawString("解锁密码", 270, 132);
+  drawUnlockKeypadStatus(entered, message);
+  for (size_t i = 0; i < sizeof(kPinKeys) - 1; ++i) {
+    const char key = kPinKeys[i];
+    const int x = kPinKeyX + i % 3 * kPinKeyStepX;
+    const int y = kPinKeyY + i / 3 * kPinKeyStepY;
+    screen.drawRoundRect(x, y, kPinKeyWidth, kPinKeyHeight, 14, TFT_BLACK);
+    const char digit[] = {key, '\0'};
+    const bool isDigit = key >= '0' && key <= '9';
+    if (isDigit) screen.setFont(&fonts::FreeSansBold24pt7b);
+    else screen.setFont(&fonts::efontCN_24_b);
+    screen.drawString(isDigit ? digit : (key == 'C' ? "返回" : "退格"),
+                      x + kPinKeyWidth / 2, y + kPinKeyHeight / 2);
+  }
+  endFrame();
+}
+
+void ClockView::refreshUnlockKeypad(size_t entered, const char* message) {
+  auto& screen = M5.Display;
+  screen.waitDisplay();
+  screen.setEpdMode(m5gfx::epd_mode_t::epd_fastest);
+  screen.startWrite();
+  screen.fillRect(35, 222, 470, 143, TFT_WHITE);
+  drawUnlockKeypadStatus(entered, message);
+  screen.endWrite();
+  screen.display();
 }
 
 void ClockView::showLiteracy(size_t index) {

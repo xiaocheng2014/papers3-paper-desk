@@ -7,6 +7,7 @@
 #include "AppConfig.h"
 #include "AppState.h"
 #include "ClockView.h"
+#include "StockService.h"
 #include "WeatherService.h"
 #include "WifiPortal.h"
 
@@ -16,11 +17,13 @@ paperdesk::WifiPortal wifiPortal;
 paperdesk::ClockView clockView;
 paperdesk::AppState appState;
 paperdesk::WeatherService weatherService;
+paperdesk::StockService stockService;
 
 paperdesk::WifiPortal::State lastWifiState = paperdesk::WifiPortal::State::kIdle;
 uint32_t lastClockRefreshMs = 0;
-uint32_t lastClockNetworkRefreshMs = 0;
+time_t lastStockStatusMinute = 0;
 uint32_t clockNetworkStartedMs = 0;
+uint32_t lastNtpSyncMs = 0;
 uint32_t resetTouchStartedMs = 0;
 uint8_t lastResetProgress = 0;
 bool clockDrawn = false;
@@ -31,6 +34,9 @@ bool clockWeatherUpdateComplete = false;
 bool clockNtpRequestStarted = false;
 bool clockNtpUpdateComplete = false;
 bool wasClockVisible = false;
+bool wasStockVisible = false;
+uint32_t stockRefreshStartedMs = 0;
+uint32_t stockSelectionRevision = 0;
 bool viewDirty = true;
 uint32_t pendingTodoId = 0;
 size_t literacyIndex = 0;
@@ -59,7 +65,7 @@ constexpr LockQuote kLockQuotes[] = {
 };
 
 enum class ScreenOrientation : uint8_t { kLandscape, kPortrait };
-enum class PortraitPage : uint8_t { kMenu, kClock, kLiteracy, kBadge, kTodo, kSettings };
+enum class PortraitPage : uint8_t { kMenu, kClock, kLiteracy, kBadge, kTodo, kSettings, kStocks };
 enum class SettingsConfirmation : uint8_t { kNone, kRestart, kPowerOff };
 
 ScreenOrientation screenOrientation = ScreenOrientation::kLandscape;
@@ -74,6 +80,16 @@ float accumulatedRotationDegrees = 0.0f;
 bool gyroRotationArmed = true;
 bool firstOrientationLogged = false;
 bool locked = true;
+bool unlockKeypadVisible = false;
+char enteredUnlockPin[paperdesk::kUnlockPinLength + 1]{};
+size_t enteredUnlockDigits = 0;
+uint8_t failedUnlockAttempts = 0;
+uint32_t unlockCooldownStartedMs = 0;
+uint32_t lastUnlockPinRevision = 0;
+constexpr uint8_t kMaxUnlockAttempts = 5;
+constexpr uint32_t kUnlockCooldownMs = 30000;
+constexpr char kUnlockPrompt[] = "请输入 4 位数字";
+constexpr char kUnlockWait[] = "尝试过多，请稍后重试";
 size_t lockQuoteIndex = 0;
 uint32_t lastActivityMs = 0;
 PortraitPage pageBeforeLock = PortraitPage::kMenu;
@@ -113,7 +129,14 @@ bool disableImu() {
   return false;
 }
 
+void clearUnlockEntry() {
+  memset(enteredUnlockPin, 0, sizeof(enteredUnlockPin));
+  enteredUnlockDigits = 0;
+}
+
 void drawLockScreen() {
+  unlockKeypadVisible = false;
+  clearUnlockEntry();
   const auto& quote = kLockQuotes[lockQuoteIndex % (sizeof(kLockQuotes) / sizeof(kLockQuotes[0]))];
   clockView.setPortrait(true);
   clockView.showLockScreen(quote.line1, quote.line2, quote.author);
@@ -134,6 +157,9 @@ void enterLockScreen() {
 }
 
 void unlockScreen() {
+  unlockKeypadVisible = false;
+  clearUnlockEntry();
+  failedUnlockAttempts = 0;
   locked = false;
   portraitPage = pageBeforeLock;
   screenOrientation = orientationBeforeLock;
@@ -163,7 +189,7 @@ void updateNtp() {
                  paperdesk::kNtpServer2, paperdesk::kNtpServer3);
     ntpConfigured = true;
     if (clockNetworkRefreshActive) clockNtpRequestStarted = true;
-  } else if (clockNetworkRefreshActive && !clockNtpRequestStarted) {
+  } else if (clockNetworkRefreshActive && !clockNtpUpdateComplete && !clockNtpRequestStarted) {
     sntp_set_sync_status(SNTP_SYNC_STATUS_RESET);
     sntp_restart();
     clockNtpRequestStarted = true;
@@ -174,9 +200,10 @@ void updateNtp() {
                                !clockNtpUpdateComplete);
   if (needsRtcUpdate && sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED) {
     const time_t now = time(nullptr);
-    if (now > 1704067200) {
+    if (now >= paperdesk::kEarliestValidTime) {
       M5.Rtc.setDateTime(gmtime(&now));
       ntpSynced = true;
+      lastNtpSyncMs = millis();
       if (clockNetworkRefreshActive) clockNtpUpdateComplete = true;
       clockDrawn = false;
       Serial.println("[clock] NTP synchronized and RTC updated");
@@ -184,46 +211,62 @@ void updateNtp() {
   }
 }
 
-void beginClockNetworkRefresh() {
+void beginClockNetworkRefresh(bool syncClock) {
   clockNetworkRefreshActive = true;
   clockWeatherUpdateComplete = false;
   clockNtpRequestStarted = false;
-  clockNtpUpdateComplete = false;
+  clockNtpUpdateComplete = !syncClock;
   clockNetworkStartedMs = millis();
   weatherService.requestRefresh();
-  wifiPortal.setStationEnabled(true);
   Serial.println("[power] clock network refresh started");
 }
 
 void finishClockNetworkRefresh() {
   clockNetworkRefreshActive = false;
-  lastClockNetworkRefreshMs = millis();
-  if (appState.settings().webManagementEnabled == 0 && !wifiPortal.provisioning()) {
-    wifiPortal.setStationEnabled(false);
-  }
   Serial.println("[power] clock network refresh finished");
 }
 
-void updateNetworkPolicy(bool weatherChanged) {
+void updateStocks() {
+  const bool visible = !locked && portraitPage == PortraitPage::kStocks;
   const uint32_t nowMs = millis();
-  const bool webEnabled = appState.settings().webManagementEnabled != 0;
+  const uint32_t revision = stockService.revision();
+  const bool selectionChanged = stockSelectionRevision != revision;
+  if (visible && stockService.hasSelection() && (!wasStockVisible || selectionChanged ||
+                  nowMs - stockRefreshStartedMs >= paperdesk::kStockRefreshMs)) {
+    stockRefreshStartedMs = nowMs;
+    stockService.requestRefresh();
+  }
+  if (!visible) stockService.stopRefresh();
+  stockSelectionRevision = revision;
+  wasStockVisible = visible;
+
+  stockService.update(visible && wifiPortal.connected() &&
+                      time(nullptr) >= paperdesk::kEarliestValidTime);
+  if (visible && nowMs - stockRefreshStartedMs >= paperdesk::kStockNetworkTimeoutMs) {
+    stockService.stopRefresh(true);
+  }
+  // Draw both updated charts together and keep the existing image between requests.
+  if ((!stockService.refreshing() || selectionChanged) && stockService.consumeChanged() && visible) {
+    invalidateView();
+  }
+}
+
+void updateClockNetwork(bool weatherChanged) {
+  const uint32_t nowMs = millis();
   const bool clockVisible = !locked && portraitPage == PortraitPage::kClock;
 
-  if (webEnabled) wifiPortal.setStationEnabled(true);
-
-  if (clockVisible && !wasClockVisible) beginClockNetworkRefresh();
+  if (clockVisible && !wasClockVisible) beginClockNetworkRefresh(true);
   wasClockVisible = clockVisible;
 
   if (!clockVisible) {
     clockNetworkRefreshActive = false;
-    if (!webEnabled && !wifiPortal.provisioning()) wifiPortal.setStationEnabled(false);
     return;
   }
 
   if (!clockNetworkRefreshActive &&
-      (lastClockNetworkRefreshMs == 0 ||
-       nowMs - lastClockNetworkRefreshMs >= paperdesk::kClockNetworkRefreshMs)) {
-    beginClockNetworkRefresh();
+      nowMs - clockNetworkStartedMs >= paperdesk::kClockWeatherRefreshMs) {
+    const bool syncClock = !ntpSynced || nowMs - lastNtpSyncMs >= paperdesk::kClockNtpRefreshMs;
+    beginClockNetworkRefresh(syncClock);
   }
 
   if (clockNetworkRefreshActive && weatherChanged) clockWeatherUpdateComplete = true;
@@ -232,6 +275,10 @@ void updateNetworkPolicy(bool weatherChanged) {
     const uint32_t elapsedMs = nowMs - clockNetworkStartedMs;
     const bool refreshComplete = clockWeatherUpdateComplete && clockNtpUpdateComplete;
     if (refreshComplete || elapsedMs >= paperdesk::kClockNetworkTimeoutMs) {
+      if (!clockWeatherUpdateComplete && !wifiPortal.connected()) {
+        weatherService.reportConnectionTimeout();
+        invalidateView();
+      }
       finishClockNetworkRefresh();
     }
   }
@@ -250,16 +297,67 @@ void renderForWifiState(bool force = false) {
   }
 }
 
+void handleUnlockKey(char key) {
+  if (key == 'C') {
+    drawLockScreen();
+    return;
+  }
+  if (failedUnlockAttempts >= kMaxUnlockAttempts) return;
+  if (key == 'B') {
+    if (enteredUnlockDigits != 0) {
+      enteredUnlockPin[--enteredUnlockDigits] = '\0';
+      clockView.refreshUnlockKeypad(enteredUnlockDigits, kUnlockPrompt);
+    }
+    return;
+  }
+  if (key < '0' || key > '9') return;
+  enteredUnlockPin[enteredUnlockDigits++] = key;
+  if (enteredUnlockDigits < paperdesk::kUnlockPinLength) {
+    clockView.refreshUnlockKeypad(enteredUnlockDigits, kUnlockPrompt);
+  } else if (appState.verifyUnlockPin(enteredUnlockPin)) {
+    unlockScreen();
+  } else {
+    clearUnlockEntry();
+    ++failedUnlockAttempts;
+    const bool cooling = failedUnlockAttempts >= kMaxUnlockAttempts;
+    if (cooling) unlockCooldownStartedMs = millis();
+    clockView.refreshUnlockKeypad(0, cooling ? kUnlockWait : "密码错误，请重新输入");
+  }
+}
+
 void updateLockTouch() {
+  if (lastUnlockPinRevision != appState.unlockPinRevision()) {
+    lastUnlockPinRevision = appState.unlockPinRevision();
+    failedUnlockAttempts = 0;
+    if (unlockKeypadVisible) {
+      drawLockScreen();
+      return;
+    }
+  }
+  if (failedUnlockAttempts >= kMaxUnlockAttempts &&
+      millis() - unlockCooldownStartedMs >= kUnlockCooldownMs) {
+    failedUnlockAttempts = 0;
+    if (unlockKeypadVisible) clockView.refreshUnlockKeypad(0, kUnlockPrompt);
+  }
   const auto touch = M5.Touch.getDetail();
   if (touch.isPressed()) lastActivityMs = millis();
+  if (unlockKeypadVisible) {
+    if (touch.wasClicked()) handleUnlockKey(clockView.unlockKeyAt(touch.x, touch.y));
+    return;
+  }
   if (!touch.wasFlicked()) return;
   const int distanceX = touch.distanceX();
   const int startX = touch.x - distanceX;
   const int startY = touch.y - touch.distanceY();
   if (distanceX > 260 && abs(distanceX) > abs(touch.distanceY()) &&
       startX >= 35 && startX <= 155 && startY >= 735 && startY <= 890) {
-    unlockScreen();
+    if (appState.unlockPinEnabled()) {
+      unlockKeypadVisible = true;
+      clockView.showUnlockKeypad(0, failedUnlockAttempts >= kMaxUnlockAttempts
+                                        ? kUnlockWait : kUnlockPrompt);
+    } else {
+      unlockScreen();
+    }
   }
 }
 
@@ -381,7 +479,9 @@ void updateApplicationView() {
     lastPortraitMode = appState.mode();
     invalidateView();
   }
-  if (!viewDirty) return;
+  const bool showingStocks = portraitPage == PortraitPage::kStocks;
+  const time_t now = showingStocks ? time(nullptr) : 0;
+  if (!viewDirty && (!showingStocks || now / 60 == lastStockStatusMinute)) return;
   if (portraitPage == PortraitPage::kClock) {
     updateClock();
     return;
@@ -392,6 +492,13 @@ void updateApplicationView() {
       break;
     case PortraitPage::kClock:
       break;
+    case PortraitPage::kStocks: {
+      const int battery = M5.Power.getBatteryLevel();
+      if (viewDirty) clockView.showStocks(stockService, now, battery);
+      else clockView.refreshStockStatus(now, battery);
+      lastStockStatusMinute = now / 60;
+      break;
+    }
     case PortraitPage::kLiteracy:
       clockView.showLiteracy(literacyIndex);
       break;
@@ -512,6 +619,11 @@ void updateTouch() {
       clockView.showLoading("正在打开设备设置");
       portraitPage = PortraitPage::kSettings;
       settingsConfirmation = SettingsConfirmation::kNone;
+      invalidateView();
+    } else if (touch.x >= 55 && touch.x <= 485 && touch.y >= 850 && touch.y <= 935) {
+      portraitPage = PortraitPage::kStocks;
+      screenOrientation = ScreenOrientation::kLandscape;
+      clockView.setPortrait(false);
       invalidateView();
     }
     return;
@@ -677,10 +789,12 @@ void setup() {
   clockView.begin();
   appState.begin();
   weatherService.begin();
+  stockService.begin();
   lastPortraitMode = appState.mode();
   configureTime();
   wifiPortal.attachState(&appState);
   wifiPortal.attachWeather(&weatherService);
+  wifiPortal.attachStocks(&stockService);
   wifiPortal.begin();
   lockQuoteIndex = esp_random() % (sizeof(kLockQuotes) / sizeof(kLockQuotes[0]));
   lastActivityMs = millis();
@@ -704,10 +818,19 @@ void loop() {
   if (!locked && M5.BtnPWR.wasClicked()) enterLockScreen();
   updateNtp();
   renderForWifiState();
-  weatherService.update(wifiPortal.connected());
+  updateStocks();
+  const bool webEnabled = appState.settings().webManagementEnabled != 0;
+  if (!stockService.refreshing()) {
+    weatherService.update(wifiPortal.connected() &&
+                          (webEnabled || wifiPortal.provisioning() || clockNetworkRefreshActive));
+  }
   const bool weatherChanged = weatherService.consumeChanged();
   if (weatherChanged) invalidateView();
-  updateNetworkPolicy(weatherChanged);
+  updateClockNetwork(weatherChanged);
+  if (!wifiPortal.provisioning()) {
+    wifiPortal.setStationEnabled(webEnabled || clockNetworkRefreshActive ||
+                                 stockService.refreshing());
+  }
   if (locked) {
     updateLockTouch();
     delay(20);

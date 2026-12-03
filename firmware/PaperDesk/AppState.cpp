@@ -1,10 +1,35 @@
 #include "AppState.h"
 
 #include <FFat.h>
+#include <esp_random.h>
+#include <mbedtls/sha256.h>
 #include <memory>
 #include <new>
 
+#include "AppConfig.h"
+
 namespace paperdesk {
+namespace {
+
+constexpr char kAppPreferences[] = "paperdesk_app";
+constexpr char kUnlockPinKey[] = "unlock_pin_v1";
+
+bool validUnlockPin(const char* pin, size_t length) {
+  if (length != kUnlockPinLength) return false;
+  for (size_t i = 0; i < length; ++i) {
+    if (pin[i] < '0' || pin[i] > '9') return false;
+  }
+  return true;
+}
+
+bool hashUnlockPin(uint32_t salt, const char* pin, uint8_t* digest) {
+  uint8_t input[sizeof(salt) + kUnlockPinLength];
+  memcpy(input, &salt, sizeof(salt));
+  memcpy(input + sizeof(salt), pin, kUnlockPinLength);
+  return mbedtls_sha256(input, sizeof(input), digest, 0) == 0;
+}
+
+}  // namespace
 
 constexpr char AppState::kPhotoPath[];
 constexpr char AppState::kPhotoTempPath[];
@@ -27,6 +52,7 @@ bool AppState::begin() {
   }
   loadTodos();
   loadTemplates();
+  loadUnlockPin();
   if (fileSystemReady_) {
     File photo = FFat.open(kPhotoPath, FILE_READ);
     photoReady_ = photo && photo.size() == kPhotoBytes;
@@ -51,7 +77,7 @@ void AppState::setDefaults() {
 }
 
 bool AppState::load() {
-  if (!preferences_.begin("paperdesk_app", true)) return false;
+  if (!preferences_.begin(kAppPreferences, true)) return false;
   const size_t length = preferences_.getBytesLength("state");
   if (length == sizeof(data_)) {
     const size_t read = preferences_.getBytes("state", &data_, sizeof(data_));
@@ -207,7 +233,7 @@ bool AppState::load() {
 }
 
 bool AppState::save() {
-  if (!preferences_.begin("paperdesk_app", false)) return false;
+  if (!preferences_.begin(kAppPreferences, false)) return false;
   const size_t written = preferences_.putBytes("state", &data_, sizeof(data_));
   preferences_.end();
   return written == sizeof(data_);
@@ -458,6 +484,51 @@ bool AppState::updateSettings(bool wifiPowerSave, bool webManagementEnabled,
   if (save()) return true;
   data_.settings = previous;
   return false;
+}
+
+void AppState::loadUnlockPin() {
+  Preferences prefs;
+  if (!prefs.begin(kAppPreferences, true) || !prefs.isKey(kUnlockPinKey)) return;
+  UnlockPinSettings saved{};
+  if (prefs.getBytesLength(kUnlockPinKey) == sizeof(saved) &&
+      prefs.getBytes(kUnlockPinKey, &saved, sizeof(saved)) == sizeof(saved) &&
+      saved.enabled <= saved.configured && saved.configured <= 1) {
+    unlockPin_ = saved;
+  }
+}
+
+AppState::UnlockPinResult AppState::updateUnlockPin(bool enabled, const String& pin) {
+  if (!pin.isEmpty() && !validUnlockPin(pin.c_str(), pin.length())) {
+    return UnlockPinResult::kInvalidPin;
+  }
+  if (enabled && pin.isEmpty() && !unlockPinConfigured()) return UnlockPinResult::kPinRequired;
+  if (enabled == unlockPinEnabled() && pin.isEmpty()) return UnlockPinResult::kOk;
+
+  UnlockPinSettings next = unlockPin_;
+  next.enabled = enabled;
+  if (!pin.isEmpty()) {
+    next.salt = esp_random();
+    if (!hashUnlockPin(next.salt, pin.c_str(), next.digest)) return UnlockPinResult::kStorageError;
+    next.configured = 1;
+  }
+
+  Preferences prefs;
+  if (!prefs.begin(kAppPreferences, false) ||
+      prefs.putBytes(kUnlockPinKey, &next, sizeof(next)) != sizeof(next)) {
+    return UnlockPinResult::kStorageError;
+  }
+  unlockPin_ = next;
+  ++unlockPinRevision_;
+  return UnlockPinResult::kOk;
+}
+
+bool AppState::verifyUnlockPin(const char* pin) const {
+  if (!unlockPinEnabled() || !validUnlockPin(pin, strlen(pin))) return false;
+  uint8_t digest[sizeof(unlockPin_.digest)];
+  if (!hashUnlockPin(unlockPin_.salt, pin, digest)) return false;
+  uint8_t difference = 0;
+  for (size_t i = 0; i < sizeof(digest); ++i) difference |= digest[i] ^ unlockPin_.digest[i];
+  return difference == 0;
 }
 
 bool AppState::saveTodoTemplate(uint32_t id, const String& name, const String& items) {

@@ -21,19 +21,91 @@ label{display:block;font-weight:650;margin:13px 0 6px}input,select,textarea,butt
 <section class="card"><h2>横屏天气时钟</h2><label>天气城市</label><input id="weather-city" maxlength="64" placeholder="例如：合肥 或 Hefei"><button id="save-weather" class="primary">保存并刷新天气</button><div class="form-actions"><button id="auto-weather" type="button">按网络自动定位</button><button id="phone-weather" type="button">使用手机精确定位</button></div><small id="weather-status">首次配网后会按公网 IP 自动定位；也可授权手机定位进行校准。</small></section>
 <section class="card"><h2>工牌</h2><div class="grid"><div><label>姓名</label><input id="badge-name" maxlength="48"></div><div><label>职务</label><input id="badge-role" maxlength="64"></div><div><label>公司</label><input id="badge-company" maxlength="64"></div><div><label>编号</label><input id="badge-number" maxlength="32"></div><div class="wide"><label>联系方式</label><input id="badge-contact" maxlength="96"></div><div><label>排版</label><select id="badge-layout"><optgroup label="带照片"><option value="0">A · 经典居中</option><option value="1">B · 非对称编辑</option></optgroup><optgroup label="无需照片"><option value="2">C · 正式证件</option><option value="3">D · 现代左栏</option><option value="4">E · 大字极简</option><option value="5">F · 信息表格</option></optgroup></select></div><div id="photo-field"><label>照片（仅 A、B 样式使用）</label><input id="badge-photo" type="file" accept="image/*"><canvas id="photo-preview" class="photo-preview" width="240" height="240"></canvas><div id="photo-status" class="photo-status hint">页面会自动裁剪并转换为 16 级灰度。</div></div></div><button id="save-badge" class="primary">保存工牌</button></section>
 <section class="card"><h2>Todo</h2><div class="todo-add"><input id="todo-text" maxlength="96" placeholder="添加单条待办"><button id="add-todo">添加</button></div><ul id="todo-list" class="todo-list"></ul><small>屏幕上点待办左侧方框后，会弹出二次确认。</small><div class="template-box"><h3>Todo 模板</h3><p class="hint">模板库与模板条目数不设固定上限。勾选一个或多个模板，可把其中的全部条目一次导入当前 Todo。</p><div id="template-list" class="template-list"></div><button id="import-templates" class="primary">导入已勾选模板</button><div class="template-form"><input id="template-id" type="hidden" value="0"><label>模板名称</label><input id="template-name" maxlength="48" placeholder="例如：每日晨间检查"><label>模板条目</label><textarea id="template-items" placeholder="每行一条&#10;查看今日安排&#10;处理重要邮件&#10;整理桌面"></textarea><div class="form-actions"><button id="save-template">保存模板</button><button id="cancel-template" type="button">取消编辑</button></div></div></div></section>
+<section class="card"><h2>解锁密码</h2>
+  <form id="unlock-pin-form">
+    <div class="grid">
+      <div><label for="unlock-pin-enabled">右滑解锁时</label><select id="unlock-pin-enabled"><option value="0">直接解锁</option><option value="1">要求密码</option></select></div>
+      <div><label for="unlock-pin-value">4 位数字密码</label><input id="unlock-pin-value" type="password" inputmode="numeric" maxlength="4" pattern="[0-9]{4}" autocomplete="new-password"></div>
+    </div>
+    <p id="unlock-pin-hint" class="hint">忘记密码时，可通过已开启的 Web 管理修改或关闭。</p>
+    <button id="unlock-pin-save" class="primary" disabled>保存解锁设置</button>
+    <p id="unlock-pin-status" class="hint" role="status"></p>
+  </form>
+</section>
+<section class="card"><h2>自选股票</h2>
+  <form id="stock-form">
+    <div class="grid">
+      <div><label for="stock-top">左侧股票</label><input id="stock-top" maxlength="8" autocomplete="off" placeholder="例如 600519"></div>
+      <div><label for="stock-bottom">右侧股票</label><input id="stock-bottom" maxlength="8" autocomplete="off" placeholder="例如 000001"></div>
+    </div>
+    <p class="hint">支持沪深 A 股。留空并保存可移除对应股票。</p>
+    <button id="stock-save" class="primary" disabled>保存自选</button>
+    <p id="stock-status" class="hint" role="status"></p>
+  </form>
+</section>
 <section class="card"><button id="reset" class="secondary">清除全部 Wi-Fi 并重新配网</button></section></div></main>
 <script>
 const $=s=>document.querySelector(s),statusBox=$('#status'),provision=$('#provision'),login=$('#login'),dashboard=$('#dashboard');let appLoaded=false,templatesLoaded=false,templateCache=[],lastTodoRevision=-1,adminKey=sessionStorage.getItem('paperdesk-key')||'',savedPhoto=false;
 async function apiFetch(url,opt={}){const headers={...(opt.headers||{})};if(adminKey)headers['X-PaperDesk-Key']=adminKey;const r=await fetch(url,{...opt,headers});if(r.status===401&&url!=='/api/login'){adminKey='';sessionStorage.removeItem('paperdesk-key');login.hidden=false;dashboard.hidden=true;throw new Error('管理密码已失效，请重新登录。')}return r}
 async function post(url,data={}){const r=await apiFetch(url,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(data)});if(!r.ok)throw new Error(await r.text());return r}
+let stockSelectionLoaded=false,stockSelectionLoading=false;
+let unlockPinLoaded=false;
+function fillUnlockPinSettings(settings){
+  $('#unlock-pin-enabled').value=settings.unlockPinEnabled?'1':'0';
+  $('#unlock-pin-value').placeholder=settings.unlockPinConfigured?'留空保留已设密码':'首次开启时填写';
+  $('#unlock-pin-save').disabled=false;
+  unlockPinLoaded=true;
+}
+$('#unlock-pin-form').onsubmit=async e=>{
+  e.preventDefault();
+  const button=$('#unlock-pin-save'),input=$('#unlock-pin-value'),status=$('#unlock-pin-status');
+  if(button.disabled)return;
+  button.disabled=true;
+  status.textContent='正在保存…';
+  try{
+    const r=await post('/api/device/unlock-pin',{enabled:$('#unlock-pin-enabled').value,pin:input.value});
+    input.value='';
+    const saved=await r.json();
+    fillUnlockPinSettings(saved);
+    status.textContent=saved.unlockPinEnabled?'已开启，右滑后需要输入密码。':'已关闭，右滑即可解锁。';
+  }catch(e){status.textContent=e.message}
+  finally{button.disabled=false}
+};
+function fillStocks(selection){$('#stock-top').value=selection.top;$('#stock-bottom').value=selection.bottom}
+async function loadStocks(){
+  if(stockSelectionLoaded||stockSelectionLoading||dashboard.hidden)return;
+  stockSelectionLoading=true;
+  try{
+    const r=await apiFetch('/api/stocks',{cache:'no-store'});
+    if(!r.ok)throw new Error(await r.text());
+    fillStocks(await r.json());
+    stockSelectionLoaded=true;
+    $('#stock-save').disabled=false;
+    $('#stock-status').textContent='';
+  }catch(e){$('#stock-status').textContent=e.message}
+  finally{stockSelectionLoading=false}
+}
+$('#stock-form').onsubmit=async e=>{
+  e.preventDefault();
+  const button=$('#stock-save'),status=$('#stock-status');
+  if(button.disabled)return;
+  button.disabled=true;
+  status.textContent='正在保存…';
+  try{
+    const r=await post('/api/stocks',{top:$('#stock-top').value,bottom:$('#stock-bottom').value});
+    fillStocks(await r.json());
+    status.textContent='已保存。打开设备的「自选股票」页面查看分时走势。';
+  }catch(e){status.textContent=e.message}
+  finally{button.disabled=false}
+};
 async function loadNetworks(){try{const d=await(await fetch('/api/networks')).json(),s=$('#ssid');s.textContent='';d.networks.forEach(n=>{const o=document.createElement('option');o.value=n.ssid;o.textContent=`${n.ssid} (${n.rssi} dBm)${n.open?' · 开放':''}`;s.appendChild(o)});if(!d.networks.length)s.add(new Option('未发现网络，请刷新页面',''))}catch(e){statusBox.textContent='扫描失败：'+e.message}}
 function renderTodos(items){const list=$('#todo-list');list.textContent='';items.forEach((item,i)=>{const li=document.createElement('li'),text=document.createElement('span'),actions=document.createElement('div');text.textContent=(item.completed?'✓ ':'○ ')+item.text;text.className=item.completed?'done':'';actions.className='todo-actions';[['↑','up'],['↓','down'],[item.completed?'恢复':'完成','toggle'],['删除','delete']].forEach(([label,act])=>{const b=document.createElement('button');b.textContent=label;b.dataset.id=item.id;b.dataset.act=act;b.disabled=(act==='up'&&i===0)||(act==='down'&&i===items.length-1);actions.appendChild(b)});li.append(text,actions);list.appendChild(li)})}
 async function reloadTodos(){const all=[];let offset=0;do{const r=await apiFetch('/api/todos?offset='+offset,{cache:'no-store'});if(!r.ok)throw new Error(await r.text());const d=await r.json();all.push(...d.todos);if(d.nextOffset===null)break;offset=d.nextOffset}while(true);renderTodos(all)}
 function renderTemplates(items){const list=$('#template-list'),selected=new Set([...list.querySelectorAll('.template-pick:checked')].map(x=>x.value));list.textContent='';if(!items.length){const p=document.createElement('p');p.className='hint';p.textContent='还没有模板，请在下方创建。';list.appendChild(p);return}items.forEach(t=>{const box=document.createElement('div'),pick=document.createElement('input'),body=document.createElement('div'),title=document.createElement('div'),lines=document.createElement('ol'),actions=document.createElement('div');box.className='template-item';pick.type='checkbox';pick.className='template-pick';pick.value=t.id;pick.checked=selected.has(String(t.id));title.className='template-title';title.textContent=t.name;lines.className='template-lines';t.items.forEach(v=>{const li=document.createElement('li');li.textContent=v;lines.appendChild(li)});body.append(title,lines);actions.className='template-edit';[['编辑','edit'],['删除','delete']].forEach(([label,act])=>{const b=document.createElement('button');b.textContent=label;b.dataset.id=t.id;b.dataset.act=act;actions.appendChild(b)});box.append(pick,body,actions);list.appendChild(box)})}
 async function reloadTemplates(){const all=[];let offset=0;do{const r=await apiFetch('/api/todo-templates?offset='+offset,{cache:'no-store'});if(!r.ok)throw new Error(await r.text());const d=await r.json();all.push(...d.templates);if(d.nextOffset===null)break;offset=d.nextOffset}while(true);templateCache=all;templatesLoaded=true;renderTemplates(all)}
 function syncPhotoUi(){const usesPhoto=Number($('#badge-layout').value)<2,field=$('#photo-field'),input=$('#badge-photo');field.classList.toggle('disabled',!usesPhoto);input.disabled=!usesPhoto;if(!usesPhoto){$('#photo-preview').style.display='none';$('#photo-status').textContent='当前为纯文字样式，无需上传照片。'}else{$('#photo-status').textContent=savedPhoto?'已保存照片，可重新选择替换。':'尚未上传照片；请选择照片后再使用此样式。'}}
-async function loadApp(fill=false){const r=await apiFetch('/api/app',{cache:'no-store'});if(!r.ok)return;const d=await r.json();document.querySelectorAll('.mode').forEach(b=>b.classList.toggle('active',b.dataset.mode===d.mode));if(fill||d.todoRevision!==lastTodoRevision){await reloadTodos();lastTodoRevision=d.todoRevision}if(fill||!templatesLoaded)await reloadTemplates();savedPhoto=d.badge.hasPhoto;if(fill||!appLoaded){$('#badge-name').value=d.badge.name;$('#badge-role').value=d.badge.role;$('#badge-company').value=d.badge.company||'';$('#badge-number').value=d.badge.number||'';$('#badge-contact').value=d.badge.contact;$('#badge-layout').value=d.badge.layout;$('#weather-city').value=d.weather?.city||'';appLoaded=true}const w=d.weather||{},source={ip:'网络定位',phone:'手机定位',manual:'手动设置'}[w.locationSource]||'';$('#weather-status').textContent=w.valid?`天气已更新：${w.resolvedCity||w.city}${source?' · '+source:''}`:(w.error||'天气来自 Open-Meteo，无需 API Key。首次配网会自动定位。');syncPhotoUi()}
-async function update(){try{const d=await(await fetch('/api/status',{cache:'no-store'})).json();statusBox.className='status '+(d.connected?'ok':(d.error?'bad':''));statusBox.textContent=d.connected?`已连接 ${d.ssid}\n管理地址：http://${d.ip}/${d.apSsid?'\n配网热点：'+d.apSsid:''}`:`状态：${d.state}${d.apSsid?'\n热点：'+d.apSsid:''}${d.error?'\n'+d.error:''}`;provision.hidden=!d.apSsid;login.hidden=!d.connected||!!adminKey;dashboard.hidden=!d.connected||!adminKey;if(d.apSsid&&!window.scanned){window.scanned=true;loadNetworks()}if(d.connected&&adminKey)loadApp(false).catch(()=>{})}catch(e){statusBox.textContent='等待设备连接…'}}
+async function loadApp(fill=false){const r=await apiFetch('/api/app',{cache:'no-store'});if(!r.ok)return;const d=await r.json();if(fill||!unlockPinLoaded)fillUnlockPinSettings(d.settings);document.querySelectorAll('.mode').forEach(b=>b.classList.toggle('active',b.dataset.mode===d.mode));if(fill||d.todoRevision!==lastTodoRevision){await reloadTodos();lastTodoRevision=d.todoRevision}if(fill||!templatesLoaded)await reloadTemplates();savedPhoto=d.badge.hasPhoto;if(fill||!appLoaded){$('#badge-name').value=d.badge.name;$('#badge-role').value=d.badge.role;$('#badge-company').value=d.badge.company||'';$('#badge-number').value=d.badge.number||'';$('#badge-contact').value=d.badge.contact;$('#badge-layout').value=d.badge.layout;$('#weather-city').value=d.weather?.city||'';appLoaded=true}const w=d.weather||{},source={ip:'网络定位',phone:'手机定位',manual:'手动设置'}[w.locationSource]||'';$('#weather-status').textContent=w.valid?`天气已更新：${w.resolvedCity||w.city}${source?' · '+source:''}`:(w.error||'天气来自 Open-Meteo，无需 API Key。首次配网会自动定位。');syncPhotoUi()}
+async function update(){try{const d=await(await fetch('/api/status',{cache:'no-store'})).json();statusBox.className='status '+(d.connected?'ok':(d.error?'bad':''));statusBox.textContent=d.connected?`已连接 ${d.ssid}\n管理地址：http://${d.ip}/${d.apSsid?'\n配网热点：'+d.apSsid:''}`:`状态：${d.state}${d.apSsid?'\n热点：'+d.apSsid:''}${d.error?'\n'+d.error:''}`;provision.hidden=!d.apSsid;login.hidden=!d.connected||!!adminKey;dashboard.hidden=!d.connected||!adminKey;if(d.apSsid&&!window.scanned){window.scanned=true;loadNetworks()}if(d.connected&&adminKey){loadStocks();loadApp(false).catch(()=>{})}}catch(e){statusBox.textContent='等待设备连接…'}}
 $('#connect').onclick=async()=>{statusBox.textContent='正在连接，请稍候…';try{await post('/api/connect',{ssid:$('#ssid').value,password:$('#password').value})}catch(e){statusBox.className='status bad';statusBox.textContent=e.message}};
 $('#login-button').onclick=async()=>{const password=$('#admin-password').value;try{const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({password})});if(!r.ok)throw new Error(await r.text());adminKey=password;sessionStorage.setItem('paperdesk-key',password);login.hidden=true;dashboard.hidden=false;await loadApp(true)}catch(e){alert(e.message)}};
 document.querySelectorAll('.mode').forEach(b=>b.onclick=async()=>{await post('/api/mode',{mode:b.dataset.mode});await loadApp()});

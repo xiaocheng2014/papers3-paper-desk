@@ -10,6 +10,7 @@
 namespace paperdesk {
 
 class AppState;
+class StockService;
 class WeatherService;
 
 class WifiPortal {
@@ -29,6 +30,7 @@ class WifiPortal {
   void setStationEnabled(bool enabled);
   void attachState(AppState* state) { appState_ = state; }
   void attachWeather(WeatherService* weather) { weatherService_ = weather; }
+  void attachStocks(StockService* stocks) { stockService_ = stocks; }
   bool consumeContentChanged() {
     const bool changed = contentChanged_;
     contentChanged_ = false;
@@ -86,7 +88,10 @@ class WifiPortal {
   void handleWeather();
   void handleWeatherLocation();
   void handleWeatherAutoLocation();
+  void handleStocks();
+  void handleSaveStocks();
   void handleDeviceLock();
+  void handleUnlockPin();
   void handleDeviceRestart();
   void handleDevicePowerOff();
   void handleTodos();
@@ -114,6 +119,7 @@ class WifiPortal {
   Preferences preferences_;
   AppState* appState_ = nullptr;
   WeatherService* weatherService_ = nullptr;
+  StockService* stockService_ = nullptr;
   State state_ = State::kIdle;
 
   std::vector<WifiCredential> credentials_;

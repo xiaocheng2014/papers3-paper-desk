@@ -9,6 +9,8 @@
 
 namespace paperdesk {
 
+class StockService;
+
 class ClockView {
  public:
   void begin();
@@ -19,6 +21,8 @@ class ClockView {
                  int batteryPercent, const WeatherSnapshot& weather,
                  bool forceQuality = false);
   void showPortraitMenu(AppState::Mode selected);
+  void showStocks(const StockService& stocks, time_t now, int batteryPercent);
+  void refreshStockStatus(time_t now, int batteryPercent);
   void showLiteracy(size_t index);
   void showBadge(const AppState& state);
   void showTodo(const AppState& state, size_t page, bool hideCompleted);
@@ -28,6 +32,9 @@ class ClockView {
                           const String& apSsid, size_t savedNetworkCount);
   void showDeviceConfirmation(const char* title, const char* detail);
   void showLockScreen(const char* line1, const char* line2, const char* author);
+  void showUnlockKeypad(size_t entered, const char* message);
+  void refreshUnlockKeypad(size_t entered, const char* message);
+  static char unlockKeyAt(int x, int y);
   void showLoading(const char* message = "请稍候…");
   void showPoweredOff();
   void showWifiResetProgress(uint8_t percent);
